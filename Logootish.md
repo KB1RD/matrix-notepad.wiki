@@ -29,4 +29,10 @@ The final document would be represented like this:
 [1]-[2] - '34'
 ```
 # Removals
-*...coming soon*
+Obviously, having text that can only be added is not super useful. The solution is another type of event: The removal event. Removal events have an array of removals. This is because one region of text that is continuous on the user's screen may have positions are not continuous. In order to reduce the number of events sent, multiple different removals can be packed into one event. Removals function pretty much like you'd expect them to: An array of removals has elements with both a start position and length. Like additions, the end position of a removal is determined by adding the length to the lowest level of the start position.
+
+For example, let's assume that our document looks like `153` and the positions are sequential from `[0]` to `[2]`. Let's say that we want to remove `5` with the position `[1]`. A removal would be created with the first position at `[1]` and a length of `1`, of course. The text `2` could be added at position `[1]`, effectively replacing the `5`.
+
+However, this creates a problem. Let's say the events are reversed in order. The first document would read `123`, but then the removal and addition would be performed *second* leading to a document reading `153`. This is the exact opposite of what we want! The solution is to establish an order of events. This is where the vector clock comes in. Though I didn't mention it before, each event (including insertions) has a variable called `rclk`, which is the vector clock. The vector clock is incremented with each removal.
+
+To re-explain the previous example in context of the vector clock, let's assume that our document looks like `153` and the positions are sequential from `[0]` to `[2]` all with the vector clock of `0`. Now we remove `5` at the position `[1]` with a length of `1`. The removal event would be sent with a vector clock of `0`, but the vector clock would be incremented. The future `2` that would be inserted would be sent with the vector clock of `1`. This way, if the `5` and the removal event are received second, they are rejected.
