@@ -1,4 +1,4 @@
-This assumes that you've read the section in "Home" and are familiar with Logoot.
+This assumes that you've read the section in "Home" and are familiar with Logoot. If you want the documentation for the `logootish-js` package, you can check out the JSDoc [here](https://logootish-js.matrix-notepad.kb1rd.net/). The explanation below is just about the algorithm and the JSDoc makes more sense once this has been explained.
 # Terminology
 This may be a little bit confusing at first. I'd recommend that you skim the terminology section first and use it for reference when reading the rest of this.
 * **Atom**, **character** -- The two terms are used somewhat interchangeably. This is the smallest segment of text that cannot be split into smaller pieces. In this implementation, characters and atoms are the same thing, but in other Logoot implementations, lines could be used as atoms, for example. The downside to this would be that you couldn't insert text in the middle of the line. So for this algorithm, characters are used as atoms
