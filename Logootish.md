@@ -11,6 +11,7 @@ Out of context, the abstract terminology may not make much sense. I'd recommend 
 * **Events** -- This refers to the Matrix events actually sent in JSON form. Since it would be inefficient to have one event per insertion or removal, any `length` properties used are simply added on to the lowest level to find the end position. For example, if I insert `hi` at `[0,1,0]`, the message would have a start position of `[0,1,0]` and the body of `hi`. The client would then figure out that the end position, or the position where the next node would be, is `[0,1,2]`
 * **Node** -- Since text is sent in longer chunks, to save on RAM, it is stored in longer chunks as well. A single segment spanning between two positions with (and this is key!) **no** nodes in the middle of it is a single node. Any nodes placed in the middle must cause the parent node to be split in two. (Though I will explain it in more detail later, this is one of the many jobs of the `_mergeNode` function) The reason for the necessary split is because the binary search tree must not have overlap to find nodes
 * **Document** -- A term used to refer to a single client's view of a collaboration room. While 'room' is used to refer to the event DAG as seen by the servers, 'Document' refers to the specific view seen by the clients. Since this algorithm sacrifices Consistency for Availability and Partition Tolerance (https://en.wikipedia.org/wiki/CAP_theorem), these views are allowed to diverge. They are, however, eventually consistent, just like Matrix DAGs
+* **Branch** -- A unique ID assigned to each edit. Edits between branches may not act on the same position without a merge. A branches does **not** have to be user-defined. In fact, the current use of branches is in conflict resolution and works by giving each user ID their own branch. See more about why in the [conflicts](#conflicts) section.
 # Insertions
 These are the simplest type of modification. Let's assume that our document looks like `acd`, where the `a` has the position of `[0]` and the `c` and `d` have the positions `[2]` and `[3]`, respectively. If `b` is inserted between the `a` and `c`, it's easy to find a position in between their positions. Since `a` has the position `[0]` and `c` has the position `[2]`, the position `[1]` is conveniently located right between them. So the new `b` can be given the position `[1]`.
 
@@ -39,12 +40,40 @@ However, this creates a problem. Let's say the events are reversed in order. The
 To re-explain the previous example in context of the vector clock, let's assume that our document looks like `a-c` and the positions are sequential from `[0]` to `[2]` all with the vector clock of `0`. Now we remove `-` at the position `[1]` with a length of `1`. The removal event would be sent with a vector clock of `0`, but the vector clock inside the Document class would be incremented. The future `b` that would be inserted would be sent with the vector clock of `1`. If the client received this new event first, the `-` event and the removal event would be rejected since they have a lower vector clock.
 
 # Conflicts
+## Differences from Logoot
 The original Logoot algorithm added a "site ID" (this would be a combination of MXID and device ID in Matrix) to each part of a position. This was so that constant order could be established. This meant that no two nodes could have the same position since "site ID" became a part of the position. I decided that while this was a perfectly valid way of ensuring that there are no conflicts, it not desirable for UI/UX. Here's why:
 
-Consider two users. The first stays connected and the other boards an airplane with no WiFi. Both edit the same section of the document and re-word a sentence a different way. When the second user lands, his or her events are sent to the server and are mixed with the first user's events. This would result in interleaved text and, assuming that one user sends text with a higher vector clock, the loss of one of the user's work. This type of operation would be perfectly valid in real-time collaboration, where edits are small and easily fixed, but it becomes a nightmare during large partitions.
+Consider two users. The first stays connected and the other boards an airplane with no WiFi. Both edit the same section of the document and re-word a sentence a different way. When the second user lands, his or her events are sent to the server and are mixed with the first user's events. This would result in interleaved text and, assuming that one user sends text with a higher vector clock, the loss of one of the user's work. This type of operation would be perfectly valid in real-time collaboration, where edits are small and easily fixed, but it becomes a nightmare during large partitions. My conclusion was that I needed a method for finding a conflict and showing both users what it is before just merging it.
 
-My conclusion was that I needed a method for finding a conflict and showing both users what it is before just merging it. This is especially difficult because in the case of a partition between homeservers, it is impossible to tell which events occurred during a partition. At the moment, I am still working on a solution, but I think it's just a matter of figuring out some finer details right now. My current idea is to have each user implicitly working on their own branch. If one user wanted to delete another user's text, they would have to merge from their branch at the particular vector time and increment the vector clock. Then a removal event could be sent. Any clients seeing one branch overwriting another branch without a prior merge would flag this as a conflict.
+## Multi-Branch system
+**Currently, this is not yet implemented.** I hope to be done implementing this in `logootish-js` around the new year. I'm updating my progress (which is slow) on https://github.com/KB1RD/logootish-js/issues/4#issuecomment-562906630.
 
-This would also pave the way for user-defined branches in the future, which would allow more complex behavior such as suggestions.
+The basic idea of a branch is to pass a branch identifier (which can be any JS type that can be used to index an object) to each operation. Initial implementations will use a user's MXID as the branch ID, but in the future, it could be possible to allow users to define their own branches. For now, just think that each branch is a user ID. Each branch identifier is associated with that particular operation. Any two operations that act on the same position without an explicit merge are considered to be in conflict. This way, it is impossible for conflicts to exist without being detected and displayed appropriately by the UI. This is a bit counter-intuitive, so here's a few examples:
+
+* Let's say the first user inserts `a` at `[0]`.
+* Then, the second user sends a removal for `[0]`.
+
+Remember that in this case, each user is forced into their own branch. This would have a conflict since the second user hasn't confirmed that they know about the `a` that the first user sent using a merge. The solution would be to send a merge:
+* As with the previous example, the first user sends `a` at `[0]`.
+* This time, the second user sends a merge of `[0]` on the first user's branch.
+* Now, if the second user can remove `[0]` since they have confirmed their knowledge of the first user's insertion.
+
+This still ignores the problem of vector clocks. Each merge has a vector clock (like all other operations) for the destination branch. Then, each merge has source branch positions and a source vector clock. That way, the sender confirms knowledge of the state of the branch at the branch's vector clock value at their destination vector clock value. Here is an example:
+* User A: `a` at `[0]`, vector clock `0`
+* User B: Merge User A's `[0]` at vector clock `0` into User B's branch at vector clock `0`
+* User B: Removes `[0]` at vector clock `0`
+Now, there is no conflict since User B has acknowledged that they knew about the letter `a` ahead of time.
+
+## Rendering
+The algorithm will store multiple conflicting versions of text consecutively in the local document BST. All the client has to do is render it. This will be done in Matrix Notepad with multi-color highlight or underline (I'm going to play around with options). However, there are a few technicalities. For example, text cannot be inserted between or inside conflicts without merging them. An editor should warn about this. If `logootish-js` catches insertions that won't work, it will throw an error.
+
+The second issue is a UI/UX issue. Let's say user A inserts `hi` and user B inserts `hello` in a blank document with a partition between them. This would be presented to user A as "~he~hillo." This isn't *wrong* per sé, but it could be confusing to users. One possible solution is to consider every bordering node with the same or greater vector clock to be part of the conflict. This is something that I plan to implement as an **option** down the road to be passed to the algorithm.
+
+# Vector Clock Rules
+I feel like it would be a good idea to clarify this.
+* Insertions do not need to increment the vector clock unless they overwrite an atom without a removal. It is legal to do this, but there isn't a way yet. This could be used as a value swap. If you do this programmatically somehow, the vector clock must be incremented **before** sending the event. I.e, the incremented vector clock must be used.
+* Removals are send-then-increment: If text is removed, the **existing** vector clock is sent with the removal and is incremented for **future** events.
+* Merges do not need to increment the vector clock.
+Receivers must increment their local vector clock to match the received vector clock.
 
 Now, *hopefully*, I clarified a few things. If I explained it poorly and it's confusing, feel free to ask any questions on [#matrix-collaboration:kb1rd.net](https://matrix.to/#/#matrix-collaboration:kb1rd.net?via=kb1rd.net&via=matrix.org&via=matrix.geklautecloud.de) and I'd be happy to clarity it. (And hopefully fix this page!)
